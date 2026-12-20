@@ -78,7 +78,23 @@ jobs:
           cat "$PROJECT_DIR/settings.gradle"
 
       - name: Build
-        run: gradle -p "$PROJECT_DIR" clean build --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          gradle -p "$PROJECT_DIR" clean build --stacktrace --no-daemon 2>&1 | tee build.log
+
+      # On failure: short list of every compile error, shown on the run's Summary page
+      - name: Compile error summary
+        if: failure()
+        run: |
+          {
+            echo "## Build failed"
+            echo "Using: \`$PROJECT_DIR\` ($(grep -m1 '^mod_version=' "$PROJECT_DIR/gradle.properties"))"
+            echo
+            echo "### Compile errors ($(grep -c 'error:' build.log))"
+            echo '```'
+            grep -A2 'error:' build.log | sed -E 's#^.*/src/main/java/##' | grep -v '^--$' | head -120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show output
         run: ls -la "$PROJECT_DIR/build/libs"
