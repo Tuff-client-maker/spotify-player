@@ -1,0 +1,93 @@
+name: Build PTK Spotify HUD
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Flatten nested folder / unzip source
+        run: |
+          set -e
+          # Case 1: whole repo is a single uploaded zip (mobile)
+          if [ ! -f build.gradle ] && [ ! -f settings.gradle ]; then
+            ZIP=$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.ZIP' \) | head -1)
+            if [ -n "$ZIP" ]; then
+              echo "Unzipping $ZIP ..."
+              unzip -q "$ZIP" -d _src
+              # Move inner project root to .
+              if [ -f _src/build.gradle ]; then
+                mv _src/* _src/.[!.]* . 2>/dev/null || mv _src/* .
+              elif [ -d _src/PTKs-Spotify-HUD ]; then
+                mv _src/PTKs-Spotify-HUD/* _src/PTKs-Spotify-HUD/.[!.]* . 2>/dev/null || mv _src/PTKs-Spotify-HUD/* .
+              else
+                INNER=$(find _src -maxdepth 3 -name build.gradle | head -1)
+                if [ -n "$INNER" ]; then
+                  DIR=$(dirname "$INNER")
+                  mv "$DIR"/* "$DIR"/.[!.]* . 2>/dev/null || mv "$DIR"/* .
+                fi
+              fi
+              rm -rf _src
+            fi
+          fi
+
+          # Case 2: nested PTKs-Spotify-HUD/ from full zip upload
+          if [ ! -f build.gradle ] && [ -d PTKs-Spotify-HUD ] && [ -f PTKs-Spotify-HUD/build.gradle ]; then
+            echo "Flattening PTKs-Spotify-HUD/ ..."
+            shopt -s dotglob
+            mv PTKs-Spotify-HUD/* .
+            rmdir PTKs-Spotify-HUD 2>/dev/null || rm -rf PTKs-Spotify-HUD
+          fi
+
+          test -f build.gradle
+          test -f settings.gradle
+          test -f gradle.properties
+          echo "Project root ready:"
+          ls -la
+
+      - name: Ensure Gradle wrapper
+        run: |
+          set -e
+          if [ ! -f gradlew ]; then
+            echo "gradlew missing — generating wrapper with Gradle 8.12 ..."
+            # Install gradle via SDKMAN-free method: download distribution
+            GRADLE_VER=8.12.1
+            curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+            /tmp/gradle-${GRADLE_VER}/bin/gradle wrapper --gradle-version ${GRADLE_VER} --no-daemon
+          fi
+          test -f gradlew
+          chmod +x gradlew
+          # wrapper jar must exist
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            mkdir -p gradle/wrapper
+            curl -sL "https://raw.githubusercontent.com/gradle/gradle/v8.12.1/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar \
+              || curl -sL "https://github.com/gradle/gradle/raw/v8.12.1/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
+          fi
+          ls -la gradlew gradle/wrapper/ || true
+
+      - name: Build
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptks-spotify-hud
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
+            !build/libs/*-sources.jar
+          if-no-files-found: error
