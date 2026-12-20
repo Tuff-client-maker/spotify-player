@@ -20,36 +20,61 @@ jobs:
 
       - name: Flatten nested folder / unzip source
         run: |
-          set -e
-          # Case 1: whole repo is a single uploaded zip (mobile)
-          if [ ! -f build.gradle ] && [ ! -f settings.gradle ]; then
-            ZIP=$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.ZIP' \) | head -1)
-            if [ -n "$ZIP" ]; then
-              echo "Unzipping $ZIP ..."
-              unzip -q "$ZIP" -d _src
-              # Move inner project root to .
-              if [ -f _src/build.gradle ]; then
-                mv _src/* _src/.[!.]* . 2>/dev/null || mv _src/* .
-              elif [ -d _src/PTKs-Spotify-HUD ]; then
-                mv _src/PTKs-Spotify-HUD/* _src/PTKs-Spotify-HUD/.[!.]* . 2>/dev/null || mv _src/PTKs-Spotify-HUD/* .
-              else
-                INNER=$(find _src -maxdepth 3 -name build.gradle | head -1)
-                if [ -n "$INNER" ]; then
-                  DIR=$(dirname "$INNER")
-                  mv "$DIR"/* "$DIR"/.[!.]* . 2>/dev/null || mv "$DIR"/* .
-                fi
-              fi
-              rm -rf _src
+          set -euo pipefail
+
+          # Already a normal project root?
+          if [ -f build.gradle ] && [ -f settings.gradle ]; then
+            echo "Project root already correct."
+            ls -la
+            exit 0
+          fi
+
+          # Unzip any top-level zip (mobile upload)
+          for ZIP in ./*.zip ./*.ZIP; do
+            [ -f "$ZIP" ] || continue
+            echo "Unzipping $ZIP ..."
+            mkdir -p _src
+            unzip -q "$ZIP" -d _src
+            break
+          done
+
+          # Nested folder already in the repo (not from zip)
+          if [ ! -d _src ] && [ -d PTKs-Spotify-HUD ] && [ -f PTKs-Spotify-HUD/build.gradle ]; then
+            mkdir -p _src
+            cp -a PTKs-Spotify-HUD _src/
+          fi
+
+          # Find build.gradle anywhere under _src or .
+          ROOT=""
+          if [ -f _src/build.gradle ]; then
+            ROOT="_src"
+          elif [ -f _src/PTKs-Spotify-HUD/build.gradle ]; then
+            ROOT="_src/PTKs-Spotify-HUD"
+          else
+            FOUND=$(find _src . -maxdepth 4 -type f -name build.gradle 2>/dev/null | head -1 || true)
+            if [ -n "$FOUND" ]; then
+              ROOT=$(dirname "$FOUND")
             fi
           fi
 
-          # Case 2: nested PTKs-Spotify-HUD/ from full zip upload
-          if [ ! -f build.gradle ] && [ -d PTKs-Spotify-HUD ] && [ -f PTKs-Spotify-HUD/build.gradle ]; then
-            echo "Flattening PTKs-Spotify-HUD/ ..."
-            shopt -s dotglob
-            mv PTKs-Spotify-HUD/* .
-            rmdir PTKs-Spotify-HUD 2>/dev/null || rm -rf PTKs-Spotify-HUD
+          if [ -z "$ROOT" ] || [ ! -f "$ROOT/build.gradle" ]; then
+            echo "ERROR: could not find build.gradle"
+            find . -maxdepth 4 -type f | head -50
+            exit 1
           fi
+
+          echo "Using project root: $ROOT"
+          # Move everything from ROOT into repo root (no brittle globs)
+          shopt -s dotglob nullglob
+          for item in "$ROOT"/*; do
+            base=$(basename "$item")
+            # skip if target would overwrite the source dir itself
+            if [ "$base" = "_src" ]; then continue; fi
+            rm -rf "./$base"
+            mv "$item" "./$base"
+          done
+          shopt -u dotglob nullglob
+          rm -rf _src
 
           test -f build.gradle
           test -f settings.gradle
@@ -59,24 +84,19 @@ jobs:
 
       - name: Ensure Gradle wrapper
         run: |
-          set -e
-          if [ ! -f gradlew ]; then
-            echo "gradlew missing — generating wrapper with Gradle 8.12 ..."
-            # Install gradle via SDKMAN-free method: download distribution
+          set -euo pipefail
+          if [ ! -x gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Generating Gradle wrapper (8.12.1)..."
             GRADLE_VER=8.12.1
-            curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
+            rm -rf /tmp/gradle-${GRADLE_VER}
             unzip -q /tmp/gradle.zip -d /tmp
-            /tmp/gradle-${GRADLE_VER}/bin/gradle wrapper --gradle-version ${GRADLE_VER} --no-daemon
+            /tmp/gradle-${GRADLE_VER}/bin/gradle wrapper --gradle-version "${GRADLE_VER}" --no-daemon
           fi
-          test -f gradlew
           chmod +x gradlew
-          # wrapper jar must exist
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            mkdir -p gradle/wrapper
-            curl -sL "https://raw.githubusercontent.com/gradle/gradle/v8.12.1/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar \
-              || curl -sL "https://github.com/gradle/gradle/raw/v8.12.1/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
-          fi
-          ls -la gradlew gradle/wrapper/ || true
+          test -f gradlew
+          test -f gradle/wrapper/gradle-wrapper.jar
+          ls -la gradlew gradle/wrapper/
 
       - name: Build
         run: ./gradlew build --no-daemon --stacktrace
@@ -89,5 +109,4 @@ jobs:
             build/libs/*.jar
             !build/libs/*-sources.jar
             !build/libs/*-dev.jar
-            !build/libs/*-sources.jar
           if-no-files-found: error
