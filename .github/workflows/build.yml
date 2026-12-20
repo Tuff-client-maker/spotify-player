@@ -32,23 +32,26 @@ jobs:
           gradle-version: 9.2.1
 
       # If you uploaded the project as a .zip, extract it here (no manual unzip needed).
-      # With several zips in the repo, the one uploaded LAST (latest commit) is used.
+      # With several zips in the repo, the one with the HIGHEST mod_version inside it is used
+      # (read from the zip's gradle.properties, so file names and upload order don't matter).
       - name: Unzip project zip (if present)
         run: |
           if [ -z "$(find . -maxdepth 3 -name build.gradle -not -path './.git/*' | head -n 1)" ]; then
-            ZIP=""
-            BEST=-1
+            LIST=$(mktemp)
             while IFS= read -r z; do
-              T=$(git log -1 --format=%ct -- "$z" 2>/dev/null)
-              [ -z "$T" ] && T=0
-              echo "zip found: $z (committed at $T)"
-              if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$z"; fi
-            done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | sort -V)
+              V=$(unzip -p "$z" '*gradle.properties' 2>/dev/null | tr -d '\r' | grep -m1 '^mod_version=' | cut -d= -f2)
+              [ -z "$V" ] && V=0
+              echo "zip found: $z -> mod_version $V"
+              printf '%s\t%s\n' "$V" "$z" >> "$LIST"
+            done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*')
+            ZIP=$(sort -t"$(printf '\t')" -k1,1V "$LIST" | tail -n 1 | cut -f2-)
             if [ -z "$ZIP" ]; then
               echo "::error::No build.gradle and no .zip found in the repository"
               exit 1
             fi
+            echo "=============================="
             echo "USING ZIP: $ZIP"
+            echo "=============================="
             mkdir -p _src
             unzip -q "$ZIP" -d _src
           fi
