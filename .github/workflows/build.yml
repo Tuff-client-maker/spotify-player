@@ -17,7 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # full history, needed to find the most recently uploaded zip
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -25,15 +25,11 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Project has no gradle wrapper, and fabric-loom 1.14.x needs Gradle 9.2+
       - name: Set up Gradle 9.2.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.2.1
 
-      # If you uploaded the project as a .zip, extract it here (no manual unzip needed).
-      # With several zips in the repo, the one with the HIGHEST mod_version inside it is used
-      # (read from the zip's gradle.properties, so file names and upload order don't matter).
       - name: Unzip project zip (if present)
         run: |
           if [ -z "$(find . -maxdepth 3 -name build.gradle -not -path './.git/*' | head -n 1)" ]; then
@@ -56,7 +52,6 @@ jobs:
             unzip -q "$ZIP" -d _src
           fi
 
-      # Works whether build.gradle is in the repo root or inside a folder (e.g. PTKs-Spotify-HUD/)
       - name: Locate project
         run: |
           BUILD_FILE=$(find . -maxdepth 3 -name build.gradle -not -path "./.git/*" | awk '{print length($0) " " $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
@@ -70,8 +65,6 @@ jobs:
           grep mod_version "$PROJECT_DIR/gradle.properties" || true
           ls -la "$PROJECT_DIR" "$PROJECT_DIR/libs" || true
 
-      # The foojay toolchain plugin (0.9.0) is not needed (Java 21 is already installed)
-      # and can break on Gradle 9, so strip it for CI.
       - name: Remove foojay toolchain plugin
         run: |
           sed -i "/foojay-resolver-convention/d" "$PROJECT_DIR/settings.gradle"
@@ -82,7 +75,6 @@ jobs:
           set -o pipefail
           gradle -p "$PROJECT_DIR" clean build --stacktrace --no-daemon 2>&1 | tee build.log
 
-      # On failure: short list of every compile error, shown on the run's Summary page
       - name: Compile error summary
         if: failure()
         run: |
@@ -108,7 +100,6 @@ jobs:
             !${{ env.PROJECT_DIR }}/build/libs/*-sources.jar
           if-no-files-found: error
 
-      # Optional: pushing a tag like v1.2.4 also creates a GitHub Release with the jar
       - name: Create release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
