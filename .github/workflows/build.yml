@@ -30,45 +30,64 @@ jobs:
         with:
           gradle-version: 9.2.1
 
-      - name: Unzip project zip (if present)
+      # ALWAYS prefer the zip with the highest mod_version (ignores stale extracted folders)
+      - name: Select and extract highest-version zip
         run: |
-          if [ -z "$(find . -maxdepth 3 -name build.gradle -not -path './.git/*' | head -n 1)" ]; then
-            LIST=$(mktemp)
-            while IFS= read -r z; do
-              V=$(unzip -p "$z" '*gradle.properties' 2>/dev/null | tr -d '\r' | grep -m1 '^mod_version=' | cut -d= -f2)
-              [ -z "$V" ] && V=0
-              echo "zip found: $z -> mod_version $V"
-              printf '%s\t%s\n' "$V" "$z" >> "$LIST"
-            done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*')
+          set -euo pipefail
+          LIST=$(mktemp)
+          FOUND=0
+          while IFS= read -r z; do
+            V=$(unzip -p "$z" '*gradle.properties' 2>/dev/null | tr -d '\r' | grep -m1 '^mod_version=' | cut -d= -f2 || true)
+            [ -z "$V" ] && V=0
+            echo "zip found: $z -> mod_version=$V"
+            printf '%s\t%s\n' "$V" "$z" >> "$LIST"
+            FOUND=1
+          done < <(find . -maxdepth 2 -type f -name '*.zip' -not -path './.git/*')
+
+          if [ "$FOUND" -eq 1 ]; then
             ZIP=$(sort -t"$(printf '\t')" -k1,1V "$LIST" | tail -n 1 | cut -f2-)
-            if [ -z "$ZIP" ]; then
-              echo "::error::No build.gradle and no .zip found in the repository"
-              exit 1
+            VER=$(sort -t"$(printf '\t')" -k1,1V "$LIST" | tail -n 1 | cut -f1)
+            echo "=============================="
+            echo "USING ZIP: $ZIP (mod_version=$VER)"
+            echo "=============================="
+            # wipe any previously extracted project so stale sources cannot win
+            rm -rf _src PTKs-Spotify-HUD
+            # also remove any loose build.gradle at root from old runs
+            if [ -f build.gradle ] && [ ! -f settings.gradle ]; then
+              rm -f build.gradle
             fi
-            echo "=============================="
-            echo "USING ZIP: $ZIP"
-            echo "=============================="
             mkdir -p _src
             unzip -q "$ZIP" -d _src
+          else
+            echo "No zip in repo — will use committed sources if present"
           fi
 
       - name: Locate project
         run: |
-          BUILD_FILE=$(find . -maxdepth 3 -name build.gradle -not -path "./.git/*" | awk '{print length($0) " " $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+          set -euo pipefail
+          BUILD_FILE=$(find . -maxdepth 4 -name build.gradle -not -path './.git/*' | awk '{print length($0) " " $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
           if [ -z "$BUILD_FILE" ]; then
-            echo "::error::build.gradle not found in the repository"
+            echo "::error::build.gradle not found"
+            find . -maxdepth 4 -type f | head -80
             exit 1
           fi
           PROJECT_DIR=$(dirname "$BUILD_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
-          grep mod_version "$PROJECT_DIR/gradle.properties" || true
+          echo "---- gradle.properties ----"
+          cat "$PROJECT_DIR/gradle.properties"
+          echo "---- HudConfig drag fields ----"
+          grep -n "dragOffset\|dragging\|scaling" "$PROJECT_DIR/src/main/java/com/vinylcraft/ui/HudConfig.java" || echo "MISSING drag fields!"
+          echo "---- WorldLyrics draw ----"
+          grep -n "method_37296\|class_5481\|ordered" "$PROJECT_DIR/src/main/java/com/vinylcraft/ui/WorldLyricsRenderer.java" || true
           ls -la "$PROJECT_DIR" "$PROJECT_DIR/libs" || true
 
       - name: Remove foojay toolchain plugin
         run: |
-          sed -i "/foojay-resolver-convention/d" "$PROJECT_DIR/settings.gradle"
-          cat "$PROJECT_DIR/settings.gradle"
+          if [ -f "$PROJECT_DIR/settings.gradle" ]; then
+            sed -i "/foojay-resolver-convention/d" "$PROJECT_DIR/settings.gradle"
+            cat "$PROJECT_DIR/settings.gradle"
+          fi
 
       - name: Build
         run: |
@@ -80,9 +99,9 @@ jobs:
         run: |
           {
             echo "## Build failed"
-            echo "Using: \`$PROJECT_DIR\` ($(grep -m1 '^mod_version=' "$PROJECT_DIR/gradle.properties"))"
+            echo "Using: \`$PROJECT_DIR\` ($(grep -m1 '^mod_version=' "$PROJECT_DIR/gradle.properties" 2>/dev/null || echo unknown))"
             echo
-            echo "### Compile errors ($(grep -c 'error:' build.log))"
+            echo "### Compile errors ($(grep -c 'error:' build.log || echo 0))"
             echo '```'
             grep -A2 'error:' build.log | sed -E 's#^.*/src/main/java/##' | grep -v '^--$' | head -120
             echo '```'
