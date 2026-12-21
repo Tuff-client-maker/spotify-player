@@ -52,6 +52,15 @@ jobs:
             echo "=============================="
             echo "USING ZIP: $ZIP"
             echo "=============================="
+            {
+              echo "### Project zips in the repo"
+              sort -t"$(printf '\t')" -k1,1V "$LIST" | while IFS="$(printf '\t')" read -r v z; do
+                echo "- \`$z\` : mod_version **$v**"
+              done
+              echo
+              echo "**Building:** \`$ZIP\`"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
             mkdir -p _src
             unzip -q "$ZIP" -d _src
           fi
